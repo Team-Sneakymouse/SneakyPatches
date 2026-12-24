@@ -16,6 +16,9 @@ With this patch all of these ways take the riders along, as Paper does it for ot
 - A rider is the same to plugins afterwards: same UUID, same Bukkit object, same data, still non-persistent if it was,
   still hidden from (or shown only to) the same players. Only its entity id changes, as for every entity that changes
   world.
+- A rider keeps its yaw and pitch, whichever way the player faces on arrival, and so does whatever rides it. Other
+  vehicles turn their passengers with them when they change world; within a world Paper doesn't turn a player's riders
+  either. A riding player keeps their own view: their client is told to turn by nothing.
 - The riders are back on before `PlayerChangedWorldEvent`.
 - The state after `PlayerTeleportEvent` counts. A cancelled trip leaves everything mounted, without a dismount. A
   listener that sends the player to a third world sends the riders there; one that keeps them in their world gets
@@ -79,7 +82,8 @@ Paper doesn't let anyone through the End's exit portal while a player who hasn't
 - `ServerPlayer#teleport(TeleportTransition)`, which every way of changing world runs through: the riders leave where
   it sets `isChangingDimension`, the first thing it does once the trip to another world is certain, and mount after
   `addDuringTeleport`.
-- `Entity#calculatePassengerTransition`: the game's own calculation of where a passenger goes, called for each rider.
+- `Entity#calculatePassengerTransition`: the game's own calculation of where a passenger goes, called for each rider
+  with a relative rotation of nothing, which it passes on to the rider's own passengers.
 - `ServerLevel$EntityCallbacks#onTrackingEnd`, where an entity leaves the world: its one `getPlayers()` call, the
   players who forget the entity, answers nobody for a rider that waits with its player.
 - `Entity#setRemoved`: after the world was told, a rider that was still waiting is forgotten. It left the world before,
@@ -92,7 +96,8 @@ with it.
 
 `PaperTargetTest` checks that the refusal is still one check that every API teleport runs through, the order of events
 and steps in `ServerPlayer#teleport` around both hooks, that a listener's destination replaces the method's parameter,
-that Paper still carries other vehicles' passengers this way, that an entity changing world keeps its Bukkit object and stays hidden, and that hiding is forgotten in one place. A failure
+that Paper still carries other vehicles' passengers this way, that a rotation is read as relative all the way, that an
+entity changing world keeps its Bukkit object and stays hidden, and that hiding is forgotten in one place. A failure
 after a Paper upgrade means: reread those methods before shipping.
 
 ## Server acceptance checklist
@@ -105,5 +110,7 @@ and SneakyCosmetics installed. Not yet run with a vanilla client. With two playe
 - The same to a place nobody has loaded: a display hidden from its wearer stays hidden.
 - A long teleport within the world to a place nobody has loaded, then the second player comes to look: a display hidden
   from them stays hidden, one shown only to someone else too.
+- A trip that ends facing another way (`/execute in <dimension> run tp <player> <x> <y> <z> 135 30`, also `~40 ~-15`):
+  the worn item sits as it did before.
 - A teleport cancelled by a `PlayerTeleportEvent` listener leaves the player where they were, with everything on.
 - A player riding a player comes along, and can get off afterwards.

@@ -143,6 +143,18 @@ class PaperTargetTest {
         assertEquals(order.stream().sorted().toList(), order);
     }
 
+    /** A rider's own rotation is kept by asking for a turn of nothing, which must be read as relative all the way. */
+    @Test
+    void aTurnOfNothingKeepsARidersRotation() throws IOException {
+        var ride = method(read(ENTITY), "calculatePassengerTransition");
+        var place = method(read(ENTITY.replace("Entity", "PositionMoveRotation")), "calculateAbsolute");
+        for (String axis : List.of("Y_ROT", "X_ROT")) {
+            var relative = field(Opcodes.GETSTATIC, ENTITY.replace("Entity", "Relative"), axis);
+            only(ride, "relative " + axis, relative);
+            only(place, "relative " + axis, relative);
+        }
+    }
+
     /** Players forget who an entity is hidden from in one place when it leaves the world, whatever the reason. */
     @Test
     void playersForgetALeavingEntityInOnePlace() throws IOException {

@@ -9,6 +9,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.PositionMoveRotation;
+import net.minecraft.world.entity.Relative;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.portal.TeleportTransition;
 import net.minecraft.world.phys.Vec3;
@@ -37,10 +38,14 @@ public final class WorldRiders {
         // Forced, so that no listener can keep a rider on a player who is leaving.
         for (Entity rider : riders.reversed()) rider.removeVehicle(true);
 
+        // Riders go where the player goes, but aren't turned with them: turning by nothing keeps the yaw and pitch of a
+        // rider and of whatever rides it, and leaves a riding player's view to their client.
+        TeleportTransition ride = transition.withRotation(0, 0)
+            .withRelatives(Relative.union(transition.relatives(), Relative.ROTATION));
         List<Entity> arrived = new ArrayList<>(riders.size());
         for (Entity rider : riders) {
             if (!rider.isAlive() || !rider.valid || rider.isPassenger() || rider.level() != from) continue;
-            Entity there = rider.teleport(((PassengerTransitionInvoker) player).sneakyPatches$passengerTransition(transition, rider));
+            Entity there = rider.teleport(((PassengerTransitionInvoker) player).sneakyPatches$passengerTransition(ride, rider));
             if (there != null) arrived.add(there);
         }
         return arrived;
