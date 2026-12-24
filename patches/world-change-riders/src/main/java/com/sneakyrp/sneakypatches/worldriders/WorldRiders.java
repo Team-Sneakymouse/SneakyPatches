@@ -57,7 +57,7 @@ public final class WorldRiders {
     /**
      * Loads the chunk {@code player} arrives in and keeps it until their own chunk loading holds it, two or three ticks
      * later. Without this the riders would wait outside the world for their chunk (their mount would fire no event) or
-     * drop out of it again with the chunk, and Paper forgets who an entity is hidden from when that happens.
+     * drop out of it again with the chunk.
      */
     private static void loadArrival(ServerLevel level, Vec3 arrival) {
         ChunkPos chunk = ChunkPos.containing(BlockPos.containing(arrival));

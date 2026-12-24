@@ -20,8 +20,8 @@ import org.objectweb.asm.tree.VarInsnNode;
 
 /**
  * Reads the pinned Paper classes (no Minecraft is started) and checks what the patch relies on. A failure after a
- * Paper upgrade means: reread ServerPlayer#teleport, Entity#teleportCrossDimension and CraftPlayer#teleport0 before
- * shipping.
+ * Paper upgrade means: reread ServerPlayer#teleport, Entity#teleportCrossDimension, CraftPlayer#teleport0 and
+ * ServerLevel$EntityCallbacks#onTrackingEnd before shipping.
  */
 class PaperTargetTest {
     private static final String ENTITY = "net/minecraft/world/entity/Entity";
@@ -141,6 +141,26 @@ class PaperTargetTest {
             only(teleport, "the vehicle's arrival", call("addDuringTeleport")),
             only(teleport, "passengers on", call("startRiding")));
         assertEquals(order.stream().sorted().toList(), order);
+    }
+
+    /** Players forget who an entity is hidden from in one place when it leaves the world, whatever the reason. */
+    @Test
+    void playersForgetALeavingEntityInOnePlace() throws IOException {
+        var left = method(read(LEVEL + "$EntityCallbacks"), "onTrackingEnd", "(L" + ENTITY + ";)V");
+        int exempt = only(left, "the exemption for world changes",
+            field(Opcodes.GETSTATIC, ENTITY + "$RemovalReason", "CHANGED_DIMENSION"));
+        int players = only(left, "the players who forget", call("getPlayers"));
+        int forget = only(left, "forgetting", call("onEntityRemove"));
+        assertTrue(exempt < players && players < forget);
+    }
+
+    /** A removal tells the world after its reason is set, so a rider removed while it waits can be forgotten there. */
+    @Test
+    void aRemovalHasItsReasonBeforeTheWorldIsTold() throws IOException {
+        var removed = method(read(ENTITY), "setRemoved", "(L" + ENTITY + "$RemovalReason;Lorg/bukkit/event/entity/EntityRemoveEvent$Cause;)V");
+        int reason = only(removed, "the reason", field(Opcodes.PUTFIELD, ENTITY, "removalReason"));
+        int told = only(removed, "the world being told", call("onRemove"));
+        assertTrue(reason < told);
     }
 
     /** The Bukkit object moves to the rider's new entity, and per-player hiding survives a world change. */

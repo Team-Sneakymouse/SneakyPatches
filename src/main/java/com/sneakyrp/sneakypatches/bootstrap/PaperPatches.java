@@ -14,7 +14,8 @@ public final class PaperPatches extends PlatformPatches {
             List.of("TrackingRangeMixin", "TrackedEntityMixin", "TrackedEntityAccessor", "EntityTagMixin",
                 "DisplayViewRangeMixin", "PaperCommandsMixin"),
         "com.sneakyrp.sneakypatches.worldriders.mixin",
-            List.of("PassengerTransitionInvoker", "PlayerWorldChangeMixin", "RiderRefusalMixin"));
+            List.of("LeavingWorldMixin", "PassengerTransitionInvoker", "PlayerWorldChangeMixin", "RiderRefusalMixin",
+                "WaitingRemovalMixin"));
 
     private List<String> mixins = List.of();
 

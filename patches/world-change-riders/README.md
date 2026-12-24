@@ -1,6 +1,7 @@
 # World change riders
 
-Paper-only. A player who changes world takes everything riding them along, still mounted on arrival.
+Paper-only. A player who changes world takes everything riding them along, still mounted on arrival. On any teleport,
+riders stay hidden from whoever they were hidden from.
 
 ## Behavior
 
@@ -24,7 +25,16 @@ With this patch all of these ways take the riders along, as Paper does it for ot
   it, except on a hostile mob on the way to a Peaceful world: as with any other vehicle, they arrive without it.
 - A player in a vehicle gets off it and leaves it behind, as in Paper, and their riders come along. When the vehicle
   itself is teleported to another world, the player on it and their riders all go.
-- Teleports within one world are unchanged. A world change without riders costs one check.
+- A world change without riders costs one check.
+
+A teleport within one world works as in Paper, except for hiding. Paper lets the player go into a chunk that isn't
+loaded without waiting for it. The riders go with them and are out of the world until it is, for some ticks or part of
+one (`EntityRemoveFromWorldEvent`, then `EntityAddToWorldEvent`). Paper then forgets `hideEntity` and `showEntity` for
+them, which shows a hidden rider to everyone. With this patch nobody forgets while an entity rides a player, directly
+or on top of something else. No chunk is loaded for it.
+
+Hiding is still forgotten when an entity is removed, also when that happens while it is out of the world, and when it
+leaves the world without a player, as on a chunk unload. So nothing is remembered about an entity that no longer exists.
 
 ## Events
 
@@ -54,6 +64,9 @@ and a riding player gets no extra teleport event with the cause `DISMOUNT`.
 
 ## Not covered
 
+A player who goes on to another world while their riders are still out of the world, waiting for the chunk of a teleport
+just before, leaves them behind, off the player: Paper doesn't let such an entity change world.
+
 Respawning after death doesn't go through a teleport: Paper takes the player out of the world, which drops the riders
 where the player died (`EntityDismountEvent` after `PlayerRespawnEvent`), also when they respawn in the same world.
 Leaving the End through the credits is a respawn too, and drops the riders in the End.
@@ -67,16 +80,20 @@ Paper doesn't let anyone through the End's exit portal while a player who hasn't
   it sets `isChangingDimension`, the first thing it does once the trip to another world is certain, and mount after
   `addDuringTeleport`.
 - `Entity#calculatePassengerTransition`: the game's own calculation of where a passenger goes, called for each rider.
+- `ServerLevel$EntityCallbacks#onTrackingEnd`, where an entity leaves the world: its one `getPlayers()` call, the
+  players who forget the entity, answers nobody for a rider that waits with its player.
+- `Entity#setRemoved`: after the world was told, a rider that was still waiting is forgotten. It left the world before,
+  so `onTrackingEnd` doesn't run for it.
 
 The arrival chunk is loaded on the server thread, which waits for it (and for its generation, if nobody has been there;
 `teleportAsync` loads it beforehand). It gets the game's `PLAYER_SPAWN` ticket for 20 ticks. The player's own chunk loading holds
 that chunk only after two or three ticks. Until then the riders, unlike the player, would leave and re-enter the world
-with it, and Paper forgets who an entity is hidden from when that happens.
+with it.
 
 `PaperTargetTest` checks that the refusal is still one check that every API teleport runs through, the order of events
 and steps in `ServerPlayer#teleport` around both hooks, that a listener's destination replaces the method's parameter,
-that Paper still carries other vehicles' passengers this way, and that an entity changing world keeps its Bukkit object
-and stays hidden. A failure after a Paper upgrade means: reread those methods before shipping.
+that Paper still carries other vehicles' passengers this way, that an entity changing world keeps its Bukkit object and stays hidden, and that hiding is forgotten in one place. A failure
+after a Paper upgrade means: reread those methods before shipping.
 
 ## Server acceptance checklist
 
@@ -86,5 +103,7 @@ and SneakyCosmetics installed. Not yet run with a vanilla client. With two playe
 - A player with a nameplate and a worn item: `/mv tp <world>`, `/execute in <dimension> run tp`, and a nether portal.
   They arrive with one of each, and nothing is left at the start.
 - The same to a place nobody has loaded: a display hidden from its wearer stays hidden.
+- A long teleport within the world to a place nobody has loaded, then the second player comes to look: a display hidden
+  from them stays hidden, one shown only to someone else too.
 - A teleport cancelled by a `PlayerTeleportEvent` listener leaves the player where they were, with everything on.
 - A player riding a player comes along, and can get off afterwards.
