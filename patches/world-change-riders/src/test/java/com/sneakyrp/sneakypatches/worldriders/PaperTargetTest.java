@@ -5,18 +5,29 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Predicate;
 import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.tree.AbstractInsnNode;
 import org.objectweb.asm.tree.ClassNode;
+import org.objectweb.asm.tree.FieldInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.VarInsnNode;
 
 /**
- * Reads the pinned Paper classes (no Minecraft is started) and checks what the patch relies on: the player teleport
- * method it hooks, that it is where Paper refuses players with riders, and that the async teleport goes through it.
- * A failure after a Paper upgrade means: reread CraftPlayer#teleport0 before shipping.
+ * Reads the pinned Paper classes (no Minecraft is started) and checks what the patch relies on. A failure after a
+ * Paper upgrade means: reread ServerPlayer#teleport, Entity#teleportCrossDimension and CraftPlayer#teleport0 before
+ * shipping.
  */
 class PaperTargetTest {
+    private static final String ENTITY = "net/minecraft/world/entity/Entity";
+    private static final String PLAYER = "net/minecraft/server/level/ServerPlayer";
+    private static final String LEVEL = "net/minecraft/server/level/ServerLevel";
+    private static final String TRANSITION = "net/minecraft/world/level/portal/TeleportTransition";
     private static final String CRAFT_PLAYER = "org/bukkit/craftbukkit/entity/CraftPlayer";
     private static final String CRAFT_ENTITY = "org/bukkit/craftbukkit/entity/CraftEntity";
     private static final String TELEPORT0 =
@@ -37,29 +48,100 @@ class PaperTargetTest {
         return found.getFirst();
     }
 
-    private static boolean calls(ClassNode type, String owner, String name) {
-        for (var method : type.methods) {
-            for (var insn : method.instructions) {
-                if (insn instanceof MethodInsnNode call && call.owner.equals(owner) && call.name.equals(name)) return true;
-            }
-        }
-        return false;
+    private static MethodNode playerTeleport() throws IOException {
+        return method(read(PLAYER), "teleport", "(L" + TRANSITION + ";)L" + PLAYER + ";");
+    }
+
+    private static Predicate<AbstractInsnNode> call(String name) {
+        return insn -> insn instanceof MethodInsnNode call && call.name.equals(name);
+    }
+
+    private static Predicate<AbstractInsnNode> field(int opcode, String owner, String name) {
+        return insn -> insn instanceof FieldInsnNode field && field.getOpcode() == opcode
+            && field.owner.equals(owner) && field.name.equals(name);
+    }
+
+    private static List<Integer> positions(MethodNode method, Predicate<AbstractInsnNode> wanted) {
+        List<Integer> found = new ArrayList<>();
+        for (int i = 0; i < method.instructions.size(); i++) if (wanted.test(method.instructions.get(i))) found.add(i);
+        return found;
+    }
+
+    private static int only(MethodNode method, String what, Predicate<AbstractInsnNode> wanted) {
+        var found = positions(method, wanted);
+        assertEquals(1, found.size(), what + " in " + method.name);
+        return found.getFirst();
+    }
+
+    private static int first(MethodNode method, String what, Predicate<AbstractInsnNode> wanted) {
+        var found = positions(method, wanted);
+        assertTrue(!found.isEmpty(), what + " in " + method.name);
+        return found.getFirst();
     }
 
     @Test
-    void thePlayerTeleportRefusesRidersForAnotherWorld() throws IOException {
+    void theApiTeleportRefusesRidersInOnePlace() throws IOException {
         var teleport = method(read(CRAFT_PLAYER), "teleport0", TELEPORT0);
-        boolean checksRiders = false;
-        for (var insn : teleport.instructions) {
-            if (insn instanceof MethodInsnNode call && call.name.equals("isVehicle")) checksRiders = true;
-        }
-        assertTrue(checksRiders, "CraftPlayer#teleport0 no longer checks for riders: is this patch still needed?");
-    }
-
-    @Test
-    void asyncTeleportsGoThroughTheHookedMethod() throws IOException {
+        only(teleport, "the check for riders", call("isVehicle"));
         var entity = read(CRAFT_ENTITY);
         method(entity, "teleport0", TELEPORT0);
-        assertTrue(calls(entity, CRAFT_ENTITY, "teleport0"), "teleport and teleportAsync must call teleport0");
+        long callers = entity.methods.stream().filter(m -> !positions(m, call("teleport0")).isEmpty()).count();
+        assertTrue(callers >= 2, "teleport and teleportAsync must both go through teleport0");
+    }
+
+    /** The riders leave after the event was accepted and before the player does, and mount before anyone is told. */
+    @Test
+    void ridersTravelInsideTheOtherWorldPart() throws IOException {
+        var teleport = playerTeleport();
+        int cancelled = only(teleport, "the event's answer", call("isCancelled"));
+        int offOwnVehicle = only(teleport, "the player getting off their own vehicle", call("removeVehicle"));
+        int sameWorldDone = first(teleport, "the end of the same-world part", call("onTransition"));
+        int leaving = only(teleport, "the start of the other-world part", field(Opcodes.PUTFIELD, PLAYER, "isChangingDimension"));
+        int removed = only(teleport, "the player leaving the old world", call("removePlayerImmediately"));
+        int added = only(teleport, "the player entering the new world", insn -> insn instanceof MethodInsnNode call
+            && call.owner.equals(LEVEL) && call.name.equals("addDuringTeleport") && call.desc.equals("(L" + ENTITY + ";)V"));
+        int told = only(teleport, "PlayerChangedWorldEvent", insn -> insn instanceof MethodInsnNode call
+            && call.name.equals("<init>") && call.owner.endsWith("/PlayerChangedWorldEvent"));
+        var order = List.of(cancelled, offOwnVehicle, sameWorldDone, leaving, removed, added, told);
+        assertEquals(order.stream().sorted().toList(), order);
+    }
+
+    /** The hook reads the destination from the parameter, so a listener's change must be stored back into it. */
+    @Test
+    void aChangedDestinationReplacesTheParameter() throws IOException {
+        var teleport = playerTeleport();
+        int leaving = only(teleport, "the start of the other-world part", field(Opcodes.PUTFIELD, PLAYER, "isChangingDimension"));
+        int changed = only(teleport, "the changed destination", call("withChangedLocation"));
+        int stored = only(teleport, "the parameter being replaced",
+            insn -> insn instanceof VarInsnNode var && var.getOpcode() == Opcodes.ASTORE && var.var == 1);
+        assertTrue(changed < stored && stored < leaving);
+    }
+
+    /** What the patch copies for players is what Paper does for every other vehicle. */
+    @Test
+    void otherVehiclesCarryTheirPassengersTheSameWay() throws IOException {
+        var entity = read(ENTITY);
+        method(entity, "calculatePassengerTransition", "(L" + TRANSITION + ";L" + ENTITY + ";)L" + TRANSITION + ";");
+        method(entity, "removeVehicle", "(Z)V");
+        var teleport = entity.methods.stream().filter(m -> m.name.equals("teleportCrossDimension")).findFirst().orElseThrow();
+        var order = List.of(
+            only(teleport, "passengers off", call("ejectPassengers")),
+            only(teleport, "their destination", call("calculatePassengerTransition")),
+            only(teleport, "their trip", call("teleport")),
+            only(teleport, "the vehicle's arrival", call("addDuringTeleport")),
+            only(teleport, "passengers on", call("startRiding")));
+        assertEquals(order.stream().sorted().toList(), order);
+    }
+
+    /** The Bukkit object moves to the rider's new entity, and per-player hiding survives a world change. */
+    @Test
+    void aRiderStaysTheSameToPlugins() throws IOException {
+        only(read(ENTITY).methods.stream().filter(m -> m.name.equals("restoreFrom")).findFirst().orElseThrow(),
+            "the Bukkit object being handed over", call("setHandle"));
+        var left = read(LEVEL + "$EntityCallbacks").methods.stream()
+            .filter(m -> m.name.equals("onTrackingEnd") && m.desc.equals("(L" + ENTITY + ";)V")).findFirst().orElseThrow();
+        int exempt = only(left, "the exemption for world changes",
+            field(Opcodes.GETSTATIC, ENTITY + "$RemovalReason", "CHANGED_DIMENSION"));
+        assertTrue(exempt < only(left, "players forgetting a removed entity", call("onEntityRemove")));
     }
 }

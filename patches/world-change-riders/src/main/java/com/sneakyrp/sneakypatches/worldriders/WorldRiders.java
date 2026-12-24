@@ -1,32 +1,75 @@
 package com.sneakyrp.sneakypatches.worldriders;
 
+import com.sneakyrp.sneakypatches.worldriders.mixin.PassengerTransitionInvoker;
+import java.util.ArrayList;
 import java.util.List;
-import org.bukkit.Location;
-import org.bukkit.World;
-import org.bukkit.entity.Entity;
-import org.bukkit.entity.Player;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.PositionMoveRotation;
+import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.portal.TeleportTransition;
+import net.minecraft.world.phys.Vec3;
 
 /**
- * Paper refuses an API teleport of a player to another world while anything rides them ({@code CraftPlayer#teleport0}),
- * before any event fires, so a plugin can't make room for it. Riders that carry {@link #TAG} are taken off just before
- * such a teleport; everything else is left to Paper as it was. The plugin that put the rider on puts it back (it gets
- * an {@code EntityDismountEvent}), on arrival or, when the teleport goes wrong, where the player still is.
+ * Takes a player's riders along to another world, the way {@code Entity#teleportCrossDimension} does it for every
+ * other vehicle: off, each to the new world with its own passengers, then the vehicle, then on again.
  */
 public final class WorldRiders {
-    /** Scoreboard tag of a rider that may come off for a trip to another world. */
-    public static final String TAG = "teleport.dismount";
-
     private WorldRiders() {}
 
-    /** Called at the start of every player API teleport. */
-    public static void before(Player player, Location to) {
-        if (to == null || !crossesWorlds(player.getWorld(), to.getWorld())) return;
-        for (Entity rider : List.copyOf(player.getPassengers())) {
-            if (rider.getScoreboardTags().contains(TAG)) player.removePassenger(rider);
+    /**
+     * Takes the riders off {@code player}, who is about to leave for {@code transition}, and sends them there.
+     *
+     * @return the riders that got there. One that can't go (its own teleport was cancelled, a listener removed or
+     *     moved it) stays where it is, off the player.
+     */
+    public static List<Entity> sendAhead(ServerPlayer player, TeleportTransition transition) {
+        ServerLevel from = player.level(), to = transition.newLevel();
+        loadArrival(to, PositionMoveRotation.calculateAbsolute(
+            PositionMoveRotation.of(player), PositionMoveRotation.of(transition), transition.relatives()).position());
+
+        seat(player); // riders are where the player was last tick, and travel by their offset from the player
+        List<Entity> riders = player.getPassengers();
+        // removeVehicle, as ServerPlayer#teleport uses for the player: stopRiding would also look for a spot to get off.
+        // Forced, so that no listener can keep a rider on a player who is leaving.
+        for (Entity rider : riders.reversed()) rider.removeVehicle(true);
+
+        List<Entity> arrived = new ArrayList<>(riders.size());
+        for (Entity rider : riders) {
+            if (!rider.isAlive() || !rider.valid || rider.isPassenger() || rider.level() != from) continue;
+            Entity there = rider.teleport(((PassengerTransitionInvoker) player).sneakyPatches$passengerTransition(transition, rider));
+            if (there != null) arrived.add(there);
         }
+        return arrived;
     }
 
-    static boolean crossesWorlds(World from, World to) {
-        return to != null && to != from;
+    /** Puts the riders that arrived back on {@code player}, who is now in the new world too. */
+    public static void mount(ServerPlayer player, List<Entity> riders) {
+        for (Entity rider : riders) {
+            if (!rider.isRemoved() && !rider.isPassenger()) rider.startRiding(player, true, false);
+        }
+        seat(player);
+    }
+
+    /**
+     * Loads the chunk {@code player} arrives in and keeps it until their own chunk loading holds it, two or three ticks
+     * later. Without this the riders would wait outside the world for their chunk (their mount would fire no event) or
+     * drop out of it again with the chunk, and Paper forgets who an entity is hidden from when that happens.
+     */
+    private static void loadArrival(ServerLevel level, Vec3 arrival) {
+        ChunkPos chunk = ChunkPos.containing(BlockPos.containing(arrival));
+        level.getChunkSource().addTicketWithRadius(TicketType.PLAYER_SPAWN, chunk, 1);
+        level.getChunk(chunk.x(), chunk.z());
+    }
+
+    /** Moves everything riding {@code vehicle}, however deep, to its seat. The server does this once a tick. */
+    private static void seat(Entity vehicle) {
+        for (Entity rider : vehicle.getPassengers()) {
+            vehicle.positionRider(rider);
+            seat(rider);
+        }
     }
 }

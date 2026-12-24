@@ -5,6 +5,6 @@
   "compatibilityLevel": "JAVA_25",
   "plugin": "com.sneakyrp.sneakypatches.bootstrap.PaperPatches",
   "mixins": [],
-  "patchMixins": ["PlayerTeleportMixin"],
+  "patchMixins": ["PassengerTransitionInvoker", "PlayerWorldChangeMixin", "RiderRefusalMixin"],
   "injectors": {"defaultRequire": 1}
 }

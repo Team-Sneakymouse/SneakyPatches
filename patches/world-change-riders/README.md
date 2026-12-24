@@ -1,30 +1,82 @@
 # World change riders
 
-Paper refuses an API teleport (`Player#teleport`, `teleportAsync`, so also `/mv teleport` and plugin portals) of a
-player to another world while anything rides them: `CraftPlayer#teleport0` returns false before any event fires,
-so no plugin can make room for it. SneakyCharacterManager's nameplate rides its player, so every player with a
-nameplate was stuck in their world ("The teleport was rejected.").
+Paper-only. A player who changes world takes everything riding them along, still mounted on arrival.
 
-This patch injects at the `HEAD` of `CraftPlayer#teleport0`. When the target world differs, every rider carrying the
-scoreboard tag `teleport.dismount` is taken off (`Player#removePassenger`, which fires `EntityDismountEvent`). Paper's
-own check then runs as before, so a player with any other rider is still refused.
+## Behavior
 
-The plugin that owns a tagged rider puts it back. SneakyCharacterManager tags its nameplate and remounts it a tick
-after the dismount: in the new world it builds the plate again there; when the teleport was refused or cancelled it
-goes back on the player where they are.
+Paper refuses an API teleport (`Player#teleport`, `teleportAsync`) of a player to another world while anything rides
+them, before any event fires. Commands (`/tp`, `/execute in ... run tp`) and portals do let the player go, but drop
+the riders in the old world. Every other vehicle takes its passengers along.
 
-- Teleports within one world, vanilla commands (`/tp`, `/execute in`), portals and respawns don't go through this
-  method and are unchanged.
-- Riders without the tag are never touched. A plugin opts in by adding the tag to its rider.
-- If a listener cancels the `EntityDismountEvent`, the rider stays and Paper refuses the teleport as before.
+With this patch all of these ways take the riders along, as Paper does it for other vehicles. A plugin calls
+`player.teleport(location)` and needs no tag, flag, eject or remount.
 
-The injection uses `require = 1` and `allow = 1`. `PaperTargetTest` reads the pinned Paper classes and fails if
-`teleport0` changes its signature, stops checking for riders, or is no longer what the async teleport calls.
+- Any rider comes: displays, armor stands, mobs, other players, Citizens NPCs, each with whatever rides it in turn.
+- A rider is the same to plugins afterwards: same UUID, same Bukkit object, same data, still non-persistent if it was,
+  still hidden from (or shown only to) the same players. Only its entity id changes, as for every entity that changes
+  world.
+- The riders are back on before `PlayerChangedWorldEvent`.
+- The state after `PlayerTeleportEvent` counts. A cancelled trip leaves everything mounted, without a dismount. A
+  listener that sends the player to a third world sends the riders there; one that keeps them in their world gets
+  Paper's ordinary same-world teleport.
+- A rider that can't come (its own teleport event is cancelled or sends it elsewhere, a listener removes it or cancels
+  its mount) is left where it is, off the player, with its own riders. The player and the other riders go on.
+- A player in a vehicle gets off it and leaves it behind, as in Paper, and their riders come along. When the vehicle
+  itself is teleported to another world, the player on it and their riders all go.
+- Teleports within one world are unchanged. A world change without riders costs one check.
+
+## Events
+
+For a player with riders A and B, in this order:
+
+1. `PlayerTeleportEvent` for the player, with the riders still on. Cancelled: nothing else happens.
+2. `EntityDismountEvent` for B, then A. Not cancellable: the player is leaving.
+3. For A: `EntityTeleportEvent` (cancellable), `EntityRemoveFromWorldEvent` in the old world, `EntityAddToWorldEvent`
+   in the new one. Then the same for B. There is no `EntityRemoveEvent`.
+4. `EntityRemoveFromWorldEvent` and `EntityAddToWorldEvent` for the player.
+5. `EntityMountEvent` for A, then B, on the player in the new world. Cancelled: that rider stays there, off the player.
+6. `PlayerChangedWorldEvent` for the player, with the riders on.
+
+Things that ride a rider go through Paper's own version of this inside step 3; their dismounts are cancellable. A
+player as rider gets a `PlayerTeleportEvent` (the traveller's cause) in place of the `EntityTeleportEvent`, and their
+`PlayerChangedWorldEvent` comes at the end of their own trip, before the player they ride has left.
+
+All of it happens in one tick. A plugin that puts a rider back a tick after its dismount finds it already mounted. One
+that deletes its rider in the dismount event loses it, as on any other vehicle.
+
+This differs from Paper's other vehicles in two places. The dismount can't be cancelled, so no rider is left attached
+to a player in another world. And a living rider isn't first moved to a spot next to the vehicle, so it keeps its seat
+and a riding player gets no extra teleport event with the cause `DISMOUNT`.
+
+## Not covered
+
+Respawning after death doesn't go through a teleport: Paper takes the player out of the world, which drops the riders
+where the player died (`EntityDismountEvent` after `PlayerRespawnEvent`), also when they respawn in the same world.
+Leaving the End through the credits is a respawn too, and drops the riders in the End.
+
+## Targets
+
+- `CraftPlayer#teleport0`: its one `isVehicle()` call, the refusal, answers false.
+- `ServerPlayer#teleport(TeleportTransition)`, which every way of changing world runs through: the riders leave where
+  it sets `isChangingDimension`, the first thing it does once the trip to another world is certain, and mount after
+  `addDuringTeleport`.
+- `Entity#calculatePassengerTransition`: the game's own calculation of where a passenger goes, called for each rider.
+
+The arrival chunk is loaded and gets the game's `PLAYER_SPAWN` ticket for 20 ticks. The player's own chunk loading holds
+that chunk only after two or three ticks. Until then the riders, unlike the player, would leave and re-enter the world
+with it, and Paper forgets who an entity is hidden from when that happens.
+
+`PaperTargetTest` checks that the refusal is still one check that every API teleport runs through, the order of events
+and steps in `ServerPlayer#teleport` around both hooks, that a listener's destination replaces the method's parameter,
+that Paper still carries other vehicles' passengers this way, and that an entity changing world keeps its Bukkit object
+and stays hidden. A failure after a Paper upgrade means: reread those methods before shipping.
 
 ## Server acceptance checklist
 
-- A player whose only rider is a SneakyCharacterManager nameplate: `/mv tp <world>` and a SneakyHoldover Portals page
-  trip to another world arrive, with one nameplate on the player afterwards.
-- A teleport cancelled by a `PlayerTeleportEvent` listener leaves the player where they were, with their plate back.
-- A player carrying an untagged rider (a cosmetic) is still refused, and keeps both riders.
-- Teleports within the same world don't take the plate off.
+With two players, one watching at the destination:
+
+- A player with a nameplate and a worn item: `/mv tp <world>`, `/execute in <dimension> run tp`, and a nether portal.
+  They arrive with one of each, and nothing is left at the start.
+- The same to a place nobody has loaded: a display hidden from its wearer stays hidden.
+- A teleport cancelled by a `PlayerTeleportEvent` listener leaves the player where they were, with everything on.
+- A player riding a player comes along, and can get off afterwards.
