@@ -9,7 +9,7 @@ them, before any event fires. Commands (`/tp`, `/execute in ... run tp`) and por
 the riders in the old world. Every other vehicle takes its passengers along.
 
 With this patch all of these ways take the riders along, as Paper does it for other vehicles. A plugin calls
-`player.teleport(location)` and needs no tag, flag, eject or remount.
+`player.teleport(location)` and needs no flag, eject or remount.
 
 - Any rider comes: displays, armor stands, mobs, other players, Citizens NPCs, each with whatever rides it in turn.
 - A rider is the same to plugins afterwards: same UUID, same Bukkit object, same data, still non-persistent if it was,
@@ -19,8 +19,9 @@ With this patch all of these ways take the riders along, as Paper does it for ot
 - The state after `PlayerTeleportEvent` counts. A cancelled trip leaves everything mounted, without a dismount. A
   listener that sends the player to a third world sends the riders there; one that keeps them in their world gets
   Paper's ordinary same-world teleport.
-- A rider that can't come (its own teleport event is cancelled or sends it elsewhere, a listener removes it or cancels
-  its mount) is left where it is, off the player, with its own riders. The player and the other riders go on.
+- A rider that can't come (its own teleport event is cancelled or sends it to a third world, a listener removes it or
+  cancels its mount) is left where it is, off the player. The player and the other riders go on. Its own riders stay on
+  it, except on a hostile mob on the way to a Peaceful world: as with any other vehicle, they arrive without it.
 - A player in a vehicle gets off it and leaves it behind, as in Paper, and their riders come along. When the vehicle
   itself is teleported to another world, the player on it and their riders all go.
 - Teleports within one world are unchanged. A world change without riders costs one check.
@@ -37,9 +38,12 @@ For a player with riders A and B, in this order:
 5. `EntityMountEvent` for A, then B, on the player in the new world. Cancelled: that rider stays there, off the player.
 6. `PlayerChangedWorldEvent` for the player, with the riders on.
 
-Things that ride a rider go through Paper's own version of this inside step 3; their dismounts are cancellable. A
-player as rider gets a `PlayerTeleportEvent` (the traveller's cause) in place of the `EntityTeleportEvent`, and their
+Things that ride a rider go through Paper's own version of this inside step 3; their dismounts are cancellable, unless
+the rider they are on is a player. A player as rider gets a `PlayerTeleportEvent` (the traveller's cause) in place of the `EntityTeleportEvent`, and their
 `PlayerChangedWorldEvent` comes at the end of their own trip, before the player they ride has left.
+
+A listener that teleports the travelling player from a rider's event in step 2 or 3 doesn't redirect the trip: it still
+ends at its own destination, and riders can be dropped on the way. Redirect in step 1.
 
 All of it happens in one tick. A plugin that puts a rider back a tick after its dismount finds it already mounted. One
 that deletes its rider in the dismount event loses it, as on any other vehicle.
@@ -54,6 +58,8 @@ Respawning after death doesn't go through a teleport: Paper takes the player out
 where the player died (`EntityDismountEvent` after `PlayerRespawnEvent`), also when they respawn in the same world.
 Leaving the End through the credits is a respawn too, and drops the riders in the End.
 
+Paper doesn't let anyone through the End's exit portal while a player who hasn't seen the credits rides them.
+
 ## Targets
 
 - `CraftPlayer#teleport0`: its one `isVehicle()` call, the refusal, answers false.
@@ -62,7 +68,8 @@ Leaving the End through the credits is a respawn too, and drops the riders in th
   `addDuringTeleport`.
 - `Entity#calculatePassengerTransition`: the game's own calculation of where a passenger goes, called for each rider.
 
-The arrival chunk is loaded and gets the game's `PLAYER_SPAWN` ticket for 20 ticks. The player's own chunk loading holds
+The arrival chunk is loaded on the server thread, which waits for it (and for its generation, if nobody has been there;
+`teleportAsync` loads it beforehand). It gets the game's `PLAYER_SPAWN` ticket for 20 ticks. The player's own chunk loading holds
 that chunk only after two or three ticks. Until then the riders, unlike the player, would leave and re-enter the world
 with it, and Paper forgets who an entity is hidden from when that happens.
 
@@ -73,7 +80,8 @@ and stays hidden. A failure after a Paper upgrade means: reread those methods be
 
 ## Server acceptance checklist
 
-With two players, one watching at the destination:
+Run on 2026-12-24 on Paper 26.2 build 116 through Ignite 1.2.1, with protocol bots as players and SneakyCharacterManager
+and SneakyCosmetics installed. Not yet run with a vanilla client. With two players, one watching at the destination:
 
 - A player with a nameplate and a worn item: `/mv tp <world>`, `/execute in <dimension> run tp`, and a nether portal.
   They arrive with one of each, and nothing is left at the start.
